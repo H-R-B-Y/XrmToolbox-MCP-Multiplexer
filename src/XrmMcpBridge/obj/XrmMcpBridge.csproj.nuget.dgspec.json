@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "restore": {
+    "/home/harvey/Documents/xrmtoolbox/agentsessionmultiplexor/src/XrmMcpBridge/XrmMcpBridge.csproj": {}
+  },
+  "projects": {
+    "/home/harvey/Documents/xrmtoolbox/agentsessionmultiplexor/src/XrmMcpBridge/XrmMcpBridge.csproj": {
+      "version": "0.1.0",
+      "restore": {
+        "projectUniqueName": "/home/harvey/Documents/xrmtoolbox/agentsessionmultiplexor/src/XrmMcpBridge/XrmMcpBridge.csproj",
+        "projectName": "XrmMcpBridge",
+        "projectPath": "/home/harvey/Documents/xrmtoolbox/agentsessionmultiplexor/src/XrmMcpBridge/XrmMcpBridge.csproj",
+        "packagesPath": "/home/harvey/.nuget/packages/",
+        "outputPath": "/home/harvey/Documents/xrmtoolbox/agentsessionmultiplexor/src/XrmMcpBridge/obj/",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "/home/harvey/.nuget/NuGet/NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "net48"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "net48": {
+            "targetAlias": "net48",
+            "projectReferences": {}
+          }
+        },
+        "warningProperties": {
+          "warnAsError": [
+            "NU1605"
+          ]
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        }
+      },
+      "frameworks": {
+        "net48": {
+          "targetAlias": "net48",
+          "dependencies": {
+            "Microsoft.NETFramework.ReferenceAssemblies": {
+              "suppressParent": "All",
+              "target": "Package",
+              "version": "[1.0.3, )"
+            },
+            "XrmToolBoxPackage": {
+              "target": "Package",
+              "version": "[1.2025.10.74, )"
+            }
+          },
+          "runtimeIdentifierGraphPath": "/tmp/claude-1000/-home-harvey-Documents-xrmtoolbox-agentsessionmultiplexor/4e5f6c2c-38b5-46b2-a65b-2bab0208d76c/scratchpad/dotnet/sdk/8.0.425/RuntimeIdentifierGraph.json"
+        }
+      }
+    }
+  }
+}

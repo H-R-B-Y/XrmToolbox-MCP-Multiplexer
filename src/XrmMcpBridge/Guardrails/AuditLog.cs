@@ -1,0 +1,179 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace XrmMcpBridge.Guardrails
+{
+    public sealed class AuditEntry
+    {
+        public DateTime TimestampUtc { get; set; }
+        public string Session { get; set; }
+        public string Client { get; set; }
+        public string Tool { get; set; }
+        public string Connection { get; set; }
+        public string ImpersonatedUser { get; set; }
+        public JObject Arguments { get; set; }
+        public string Outcome { get; set; }       // "ok" | "error" | "denied"
+        public string Summary { get; set; }
+        public long DurationMs { get; set; }
+    }
+
+    public static class Redactor
+    {
+        private static readonly string[] SensitiveKeys =
+        {
+            "token", "password", "secret", "authorization", "accesstoken", "clientsecret",
+            "connectionstring", "apikey", "api_key", "bearer", "pwd", "credential", "cookie", "sig", "passphrase", "privatekey"
+        };
+        private static readonly Regex JwtLike = new Regex(@"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", RegexOptions.Compiled);
+        private static readonly Regex KeyValueSecret = new Regex(
+            @"(?i)(password|pwd|client_?secret|access_?token|refresh_?token|api_?key|secret|authorization)([""']?\s*[:=]\s*[""']?)(?:Bearer\s+)?[^;&\s"",']+",
+            RegexOptions.Compiled);
+
+        /// <summary>Scrubs secrets embedded inside free text (connection strings, JWTs, "password=..." fragments).</summary>
+        public static string ScrubText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            s = JwtLike.Replace(s, "***");
+            return KeyValueSecret.Replace(s, "$1$2***");
+        }
+        private const int MaxStringLength = 20000;
+
+        public static JObject Redact(JObject source)
+        {
+            if (source == null) return null;
+            return (JObject)RedactToken(source.DeepClone());
+        }
+
+        private static JToken RedactToken(JToken t)
+        {
+            var o = t as JObject;
+            if (o != null)
+            {
+                foreach (var p in o.Properties().ToList())
+                {
+                    if (IsSensitive(p.Name)) p.Value = "***";
+                    else p.Value = RedactToken(p.Value);
+                }
+                return o;
+            }
+            var a = t as JArray;
+            if (a != null)
+            {
+                for (var i = 0; i < a.Count; i++) a[i] = RedactToken(a[i]);
+                return a;
+            }
+            if (t.Type == JTokenType.String)
+            {
+                var s = (string)t;
+                if (s.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) return "Bearer ***";
+                s = ScrubText(s);
+                if (s.Length > MaxStringLength) s = s.Substring(0, MaxStringLength) + "...[truncated]";
+                return s;
+            }
+            return t;
+        }
+
+        private static bool IsSensitive(string key)
+        {
+            var k = key.ToLowerInvariant();
+            return SensitiveKeys.Any(s => k.Contains(s));
+        }
+    }
+
+    public sealed class AuditLog
+    {
+        private const int RingSize = 2000;
+        private const int MaxArgsChars = 64 * 1024;
+        private readonly object _lock = new object();
+        private readonly LinkedList<AuditEntry> _ring = new LinkedList<AuditEntry>();
+        private readonly string _folder;
+        private readonly Func<int> _retentionDays;
+
+        public event Action<AuditEntry> EntryAdded;
+
+        public AuditLog(string folder, Func<int> retentionDays)
+        {
+            _folder = folder;
+            _retentionDays = retentionDays ?? (() => 30);
+        }
+
+        public void Add(AuditEntry entry)
+        {
+            try
+            {
+                entry.Arguments = Redactor.Redact(entry.Arguments);
+                if (entry.Arguments != null)
+                {
+                    var txt = entry.Arguments.ToString(Formatting.None);
+                    if (txt.Length > MaxArgsChars)
+                        entry.Arguments = new JObject { ["_truncated"] = true, ["_length"] = txt.Length, ["_preview"] = txt.Substring(0, 2000) };
+                }
+            }
+            catch { entry.Arguments = new JObject { ["_redaction_failed"] = true }; }
+            entry.Summary = Redactor.ScrubText(entry.Summary);
+            lock (_lock)
+            {
+                _ring.AddFirst(entry);
+                while (_ring.Count > RingSize) _ring.RemoveLast();
+                WriteLine(entry);
+            }
+            var h = EntryAdded;
+            if (h != null)
+            {
+                // A faulty UI subscriber must never turn a completed tool call into a failure.
+                foreach (Action<AuditEntry> d in h.GetInvocationList())
+                    try { d(entry); } catch { }
+            }
+        }
+
+        public IList<AuditEntry> Recent()
+        {
+            lock (_lock) return _ring.ToList();
+        }
+
+        private void WriteLine(AuditEntry e)
+        {
+            if (string.IsNullOrEmpty(_folder)) return;
+            try
+            {
+                Directory.CreateDirectory(_folder);
+                var file = Path.Combine(_folder, "audit-" + e.TimestampUtc.ToString("yyyy-MM-dd") + ".jsonl");
+                var line = JsonConvert.SerializeObject(new
+                {
+                    ts = e.TimestampUtc.ToString("o"),
+                    session = e.Session,
+                    client = e.Client,
+                    tool = e.Tool,
+                    connection = e.Connection,
+                    impersonated = e.ImpersonatedUser,
+                    args = e.Arguments,
+                    outcome = e.Outcome,
+                    summary = e.Summary,
+                    ms = e.DurationMs
+                }, Formatting.None);
+                File.AppendAllText(file, line + Environment.NewLine, new UTF8Encoding(false));
+            }
+            catch { /* auditing must never break a tool call; UI grid still has the entry */ }
+        }
+
+        public void PurgeOld()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(_folder) || !Directory.Exists(_folder)) return;
+                var cutoff = DateTime.UtcNow.AddDays(-_retentionDays());
+                foreach (var f in Directory.GetFiles(_folder, "audit-*.jsonl"))
+                {
+                    try { if (File.GetLastWriteTimeUtc(f) < cutoff) File.Delete(f); } catch { }
+                }
+            }
+            catch { }
+        }
+    }
+}
