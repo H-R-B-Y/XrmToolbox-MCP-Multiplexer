@@ -18,6 +18,10 @@ namespace XrmMcpBridge.Dataverse
         public DateTime StartedUtc { get; set; }
         public DateTime ExpiresUtc { get; set; }
         internal CrmServiceClient Clone { get; set; }
+        /// <summary>Tool calls currently using this impersonation (guarded by the manager's lock).</summary>
+        internal int Leases;
+        /// <summary>Ended/expired: no new calls may use it; the clone is disposed once the last running call finishes.</summary>
+        internal bool Ended;
 
         public string Label { get { return string.IsNullOrEmpty(Email) ? UserName : UserName + " <" + Email + ">"; } }
     }
@@ -48,7 +52,7 @@ namespace XrmMcpBridge.Dataverse
                     expired = true;
                 }
             }
-            if (expired) { DisposeClone(s); RaiseChanged(); return null; }
+            if (expired) { Retire(s); RaiseChanged(); return null; }
             return s;
         }
 
@@ -60,7 +64,7 @@ namespace XrmMcpBridge.Dataverse
                 _active.TryGetValue(Key(state.SessionId, state.ConnectionId), out old);
                 _active[Key(state.SessionId, state.ConnectionId)] = state;
             }
-            DisposeClone(old);
+            Retire(old);
             RaiseChanged();
         }
 
@@ -72,7 +76,7 @@ namespace XrmMcpBridge.Dataverse
                 if (!_active.TryGetValue(Key(sessionId, connectionId), out s)) return false;
                 _active.Remove(Key(sessionId, connectionId));
             }
-            DisposeClone(s);
+            Retire(s);
             RaiseChanged();
             return true;
         }
@@ -85,7 +89,7 @@ namespace XrmMcpBridge.Dataverse
                 gone = _active.Values.Where(v => v.SessionId == sessionId).ToList();
                 foreach (var g in gone) _active.Remove(Key(g.SessionId, g.ConnectionId));
             }
-            foreach (var g in gone) DisposeClone(g);
+            foreach (var g in gone) Retire(g);
             if (gone.Count > 0) RaiseChanged();
         }
 
@@ -97,7 +101,7 @@ namespace XrmMcpBridge.Dataverse
                 gone = _active.Values.Where(v => v.ConnectionId == connectionId).ToList();
                 foreach (var g in gone) _active.Remove(Key(g.SessionId, g.ConnectionId));
             }
-            foreach (var g in gone) DisposeClone(g);
+            foreach (var g in gone) Retire(g);
             if (gone.Count > 0) RaiseChanged();
         }
 
@@ -105,7 +109,7 @@ namespace XrmMcpBridge.Dataverse
         {
             List<ImpersonationState> gone;
             lock (_lock) { gone = _active.Values.ToList(); _active.Clear(); }
-            foreach (var g in gone) DisposeClone(g);
+            foreach (var g in gone) Retire(g);
             if (gone.Count > 0) RaiseChanged();
         }
 
@@ -118,7 +122,7 @@ namespace XrmMcpBridge.Dataverse
                 gone = _active.Values.Where(v => v.ExpiresUtc <= DateTime.UtcNow).ToList();
                 foreach (var g in gone) _active.Remove(Key(g.SessionId, g.ConnectionId));
             }
-            foreach (var g in gone) DisposeClone(g);
+            foreach (var g in gone) Retire(g);
             if (gone.Count > 0) RaiseChanged();
         }
 
@@ -131,6 +135,7 @@ namespace XrmMcpBridge.Dataverse
         {
             lock (_lock)
             {
+                if (state.Ended) throw new ToolException("Impersonation on '" + state.ConnectionName + "' has ended. Call start_impersonation again.");
                 if (state.Clone != null) return state.Clone;
             }
 
@@ -176,11 +181,54 @@ namespace XrmMcpBridge.Dataverse
             throw new ToolException("Impersonation on '" + state.ConnectionName + "' ended before it could be used. Call start_impersonation again.");
         }
 
-        private static void DisposeClone(ImpersonationState s)
+        /// <summary>
+        /// Marks an impersonation as ended. Its clone is disposed now if no call is using it, otherwise when the last one finishes,
+        /// so ending impersonation (TTL, End button, disabling the connection) never pulls the client out from under a running call.
+        /// </summary>
+        private void Retire(ImpersonationState s)
         {
-            if (s == null || s.Clone == null) return;
-            try { s.Clone.Dispose(); } catch { }
-            s.Clone = null;
+            if (s == null) return;
+            CrmServiceClient dispose = null;
+            lock (_lock)
+            {
+                s.Ended = true;
+                if (s.Leases == 0) { dispose = s.Clone; s.Clone = null; }
+            }
+            if (dispose != null) { try { dispose.Dispose(); } catch { } }
+        }
+
+        /// <summary>Registers a call that will use this impersonation. False when it has already ended.</summary>
+        public bool Acquire(ImpersonationState s)
+        {
+            lock (_lock)
+            {
+                if (s.Ended || s.ExpiresUtc <= DateTime.UtcNow) return false;
+                s.Leases++;
+                return true;
+            }
+        }
+
+        public void Release(ImpersonationState s)
+        {
+            CrmServiceClient dispose = null;
+            lock (_lock)
+            {
+                if (s.Leases > 0) s.Leases--;
+                if (s.Leases == 0 && s.Ended) { dispose = s.Clone; s.Clone = null; }
+            }
+            if (dispose != null) { try { dispose.Dispose(); } catch { } }
+        }
+
+        /// <summary>True while this exact impersonation is still the active, unexpired one for its session and connection.</summary>
+        public bool IsActive(ImpersonationState s)
+        {
+            if (s == null) return false;
+            lock (_lock)
+            {
+                ImpersonationState cur;
+                return !s.Ended && s.ExpiresUtc > DateTime.UtcNow &&
+                    _active.TryGetValue(Key(s.SessionId, s.ConnectionId), out cur) && ReferenceEquals(cur, s);
+            }
         }
 
         private void RaiseChanged()

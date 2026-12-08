@@ -7,6 +7,7 @@ using Microsoft.Xrm.Sdk.Query;
 using Newtonsoft.Json.Linq;
 using XrmMcpBridge.Dataverse;
 using XrmMcpBridge.Mcp;
+using XrmMcpBridge.Tools.Pure;
 
 namespace XrmMcpBridge.Tools
 {
@@ -166,6 +167,12 @@ namespace XrmMcpBridge.Tools
                 path = set + (q.Count > 0 ? "?" + string.Join("&", q) : "");
             }
             headers["Prefer"] = prefer;
+
+            // odata_query is read-only: never let it invoke a custom API function (a GET whose plug-ins may write).
+            if (!WriteSafety.IsSafeWebApiPath(path))
+                throw new ToolException("entitySet must be a plain entity set name such as 'accounts' (no '..', backslashes or encoded tricks).");
+            if (WriteSafety.IsCustomApiCall(path, CustomApiCatalog.Names(call.Lease)))
+                throw new ToolException("odata_query only reads entity sets; that path calls a custom API function, which can change data. Use webapi_call (it asks for write approval) if this is intended.");
 
             var r = WebApiClient.Send(call.Lease, "GET", path, null, headers, false);
             if (r.Status >= 400) throw new ToolException("Web API " + r.Status + " " + r.Reason + ": " + WebApiClient.ExtractError(r));

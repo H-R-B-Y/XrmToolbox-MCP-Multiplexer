@@ -22,7 +22,7 @@ namespace XrmMcpBridge.Guardrails
             ToolResult result = null;
             string outcome = "ok";
             string summary = null;
-            var connection = arguments == null ? null : arguments.Str("connection");
+            var connection = ConnectionOf(arguments);
             var impersonated = SafeImpersonated(context.Session, connection);
             try
             {
@@ -54,6 +54,18 @@ namespace XrmMcpBridge.Guardrails
                     DurationMs = sw.ElapsedMilliseconds
                 });
             }
+        }
+
+        /// <summary>The connection(s) a call targets: 'connection', or 'source -> target' for the two-connection compare tools.</summary>
+        internal static string ConnectionOf(JObject arguments)
+        {
+            if (arguments == null) return null;
+            var c = arguments.Str("connection");
+            if (!string.IsNullOrEmpty(c)) return c;
+            var s = arguments.Str("sourceConnection");
+            var t = arguments.Str("targetConnection");
+            if (string.IsNullOrEmpty(s) && string.IsNullOrEmpty(t)) return null;
+            return (s ?? "?") + " -> " + (t ?? "?");
         }
 
         private string SafeImpersonated(McpSession session, string connection)

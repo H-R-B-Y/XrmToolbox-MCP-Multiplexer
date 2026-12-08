@@ -20,14 +20,33 @@ namespace XrmMcpBridge.Guardrails
         public DateTime CreatedUtc { get; set; }
         public string Description { get; set; }
         public string BatchId { get; set; }
+
+        /// <summary>
+        /// The record's values as read back right after our write (created record: its modifiedon; update: the changed attributes;
+        /// plugin step: its new state). Undo refuses, unless forced, when the record no longer matches, i.e. someone changed it since.
+        /// Null when they could not be read; undo then also needs force. Not used for RestoreDelete.
+        /// </summary>
+        public JObject Written { get; set; }
+        /// <summary>Why Written is null, shown when undo asks for force (e.g. "table has no modifiedon column").</summary>
+        public string WrittenNote { get; set; }
+
+        /// <summary>systemuserid the change was made as (impersonation), or null when made as the connection's own user.</summary>
+        public string ActedAsUserId { get; set; }
+        /// <summary>MCP session that made the change; undo_last with no token/batch only picks the caller's own session's changes.</summary>
+        public string SessionId { get; set; }
+        public string ActedAsLabel { get; set; }
     }
 
-    /// <summary>In-memory undo snapshots, last 100 overall. Lost when the plugin closes (by design).</summary>
+    /// <summary>
+    /// In-memory undo snapshots, newest first, up to Capacity overall (room for two maximum-size execute_multiple/bulk_upsert batches).
+    /// Lost when the plugin closes (by design). Remembers how many entries of each batch were pushed out, so a batch undo can say so.
+    /// </summary>
     public sealed class UndoStore
     {
-        public const int Capacity = 100;
+        public const int Capacity = 2000;
         private readonly object _lock = new object();
         private readonly LinkedList<UndoEntry> _entries = new LinkedList<UndoEntry>();
+        private readonly Dictionary<string, int> _evictedByBatch = new Dictionary<string, int>(StringComparer.Ordinal);
 
         public string Add(UndoEntry e)
         {
@@ -36,7 +55,16 @@ namespace XrmMcpBridge.Guardrails
                 e.Token = Guid.NewGuid().ToString("N").Substring(0, 12);
                 e.CreatedUtc = DateTime.UtcNow;
                 _entries.AddFirst(e);
-                while (_entries.Count > Capacity) _entries.RemoveLast();
+                while (_entries.Count > Capacity)
+                {
+                    var gone = _entries.Last.Value;
+                    _entries.RemoveLast();
+                    if (!string.IsNullOrEmpty(gone.BatchId))
+                    {
+                        int n; _evictedByBatch.TryGetValue(gone.BatchId, out n);
+                        _evictedByBatch[gone.BatchId] = n + 1;
+                    }
+                }
                 return e.Token;
             }
         }
@@ -46,9 +74,18 @@ namespace XrmMcpBridge.Guardrails
             lock (_lock) return _entries.FirstOrDefault(x => x.Token == token);
         }
 
-        public UndoEntry Latest(string connectionId)
+        /// <summary>Newest change on the connection made by the given MCP session (never another session's).</summary>
+        public UndoEntry Latest(string connectionId, string sessionId)
         {
-            lock (_lock) return _entries.FirstOrDefault(x => string.Equals(x.ConnectionId, connectionId, StringComparison.OrdinalIgnoreCase));
+            lock (_lock) return _entries.FirstOrDefault(x => string.Equals(x.ConnectionId, connectionId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(x.SessionId, sessionId, StringComparison.Ordinal));
+        }
+
+        /// <summary>How many changes of this batch were pushed out of the store (and so can no longer be undone).</summary>
+        public int EvictedFromBatch(string batchId)
+        {
+            if (string.IsNullOrEmpty(batchId)) return 0;
+            lock (_lock) { int n; return _evictedByBatch.TryGetValue(batchId, out n) ? n : 0; }
         }
 
         public IList<UndoEntry> FindBatch(string batchId)

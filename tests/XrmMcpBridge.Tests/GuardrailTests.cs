@@ -19,7 +19,7 @@ namespace XrmMcpBridge.Tests
         [InlineData("RetrieveUserPrivilegesRequest", true)]
         [InlineData("Microsoft.Crm.Sdk.Messages.RetrievePrincipalAccessRequest", true)]
         [InlineData("RetrieveRecordChangeHistoryRequest", true)]
-        [InlineData("ExportSolutionRequest", true)]
+        [InlineData("ExportSolutionRequest", false)]
         [InlineData("new_RetrieveSecrets", false)]
         [InlineData("contoso_retrieve_Foo", false)]
         [InlineData("PublishAllXmlRequest", false)]
@@ -43,25 +43,6 @@ namespace XrmMcpBridge.Tests
             Assert.False(WriteClassifier.IsReadHttpMethod("PATCH"));
             Assert.False(WriteClassifier.IsReadHttpMethod("DELETE"));
             Assert.False(WriteClassifier.IsReadHttpMethod(null));
-        }
-    }
-
-    public class ProdHeuristicTests
-    {
-        [Theory]
-        [InlineData("Contoso PROD", true)]
-        [InlineData("contoso-prod", true)]
-        [InlineData("Production", true)]
-        [InlineData("live", true)]
-        [InlineData("Contoso DEV", false)]
-        [InlineData("Non-Prod", false)]
-        [InlineData("nonprod", false)]
-        [InlineData("preprod", false)]
-        [InlineData("Product Catalog Sandbox", false)]
-        [InlineData("reproduce", false)]
-        public void Guess(string name, bool expected)
-        {
-            Assert.Equal(expected, ProdHeuristic.Guess(name));
         }
     }
 
@@ -143,7 +124,7 @@ namespace XrmMcpBridge.Tests
         public void Write_mode_on_non_prod_does_not_prompt()
         {
             var s = new BridgeSettings(); var c = Conn("Dev");
-            s.GetOrCreate(c.Id).Mode = WriteMode.Write;
+            var cs = s.GetOrCreate(c.Id); cs.Mode = WriteMode.Write; cs.NotProdAcknowledgedUtc = DateTime.UtcNow;
             var p = new FakePrompt();
             new WriteGuard(() => s, p).AuthorizeWrite(c, "create", "x", null, null);
             Assert.Equal(0, p.Calls);
@@ -175,11 +156,47 @@ namespace XrmMcpBridge.Tests
         }
 
         [Fact]
-        public void Prod_override_false_disables_upgrade()
+        public void Every_connection_is_prod_by_default_whatever_its_name()
+        {
+            foreach (var name in new[] { "Contoso DEV", "sandbox", "Non-Prod", "Contoso" })
+            {
+                var s = new BridgeSettings(); var c = Conn(name);
+                s.GetOrCreate(c.Id).Mode = WriteMode.Write;
+                var p = new FakePrompt { Answer = false };
+                var g = new WriteGuard(() => s, p);
+                Assert.True(g.GetPolicy(c).IsProd);
+                Assert.Equal(WriteMode.WriteWithConfirm, g.GetPolicy(c).Mode);
+                Assert.Throws<ToolException>(() => g.AuthorizeWrite(c, "create", "x", null, null));
+                Assert.Equal(1, p.Calls);
+            }
+        }
+
+        [Fact]
+        public void Only_an_explicit_acknowledgement_removes_prod_protection()
         {
             var s = new BridgeSettings(); var c = Conn("Contoso PROD");
-            var cs = s.GetOrCreate(c.Id); cs.Mode = WriteMode.Write; cs.ProdOverride = false;
+            var cs = s.GetOrCreate(c.Id); cs.Mode = WriteMode.Write; cs.NotProdAcknowledgedUtc = DateTime.UtcNow;
             Assert.Equal(WriteMode.Write, new WriteGuard(() => s, null).GetPolicy(c).Mode);
+            cs.NotProdAcknowledgedUtc = null;
+            Assert.Equal(WriteMode.WriteWithConfirm, new WriteGuard(() => s, null).GetPolicy(c).Mode);
+        }
+
+        [Fact]
+        public void Legacy_ProdOverride_false_in_settings_file_does_not_remove_protection()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "xmb-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(dir);
+                var path = Path.Combine(dir, "s.json");
+                File.WriteAllText(path, "{\"Connections\":{\"c1\":{\"Enabled\":true,\"Mode\":1,\"ProdOverride\":false}}}");
+                var st = new SettingsStore(path, new PlainSecretProtector()).Load();
+                var g = new WriteGuard(() => st, null);
+                var pol = g.GetPolicy(new ConnectionInfo { Id = "c1", Name = "dev" });
+                Assert.True(pol.IsProd);
+                Assert.Equal(WriteMode.WriteWithConfirm, pol.Mode);
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
         }
     }
 
@@ -240,14 +257,15 @@ namespace XrmMcpBridge.Tests
         }
 
         [Fact]
-        public void UndoStore_caps_at_100_and_finds_latest_per_connection()
+        public void UndoStore_caps_at_capacity_and_finds_latest_per_connection()
         {
             var u = new UndoStore();
-            for (var i = 0; i < 130; i++) u.Add(new UndoEntry { ConnectionId = i % 2 == 0 ? "A" : "B", Entity = "account", RecordId = i.ToString() });
-            Assert.Equal(100, u.Count);
-            Assert.Equal("129", u.Latest("B").RecordId);
-            Assert.Equal("128", u.Latest("A").RecordId);
-            var tok = u.Latest("A").Token;
+            var n = UndoStore.Capacity + 30;
+            for (var i = 0; i < n; i++) u.Add(new UndoEntry { ConnectionId = i % 2 == 0 ? "A" : "B", SessionId = "s", Entity = "account", RecordId = i.ToString() });
+            Assert.Equal(UndoStore.Capacity, u.Count);
+            Assert.Equal((n - 1).ToString(), u.Latest("B", "s").RecordId);
+            Assert.Equal((n - 2).ToString(), u.Latest("A", "s").RecordId);
+            var tok = u.Latest("A", "s").Token;
             u.Remove(tok);
             Assert.Null(u.Find(tok));
         }

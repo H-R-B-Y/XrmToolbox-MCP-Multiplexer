@@ -285,8 +285,8 @@ namespace XrmMcpBridge.Plugin
             var foot = new Label
             {
                 Dock = DockStyle.Bottom, AutoSize = false, Height = UiScale.S(38), ForeColor = Color.DimGray, Padding = new Padding(4, 2, 4, 2),
-                Text = "Production flag is guessed from the connection name/label because XrmToolBox does not store the environment type - override it here. " +
-                       "Production connections always require confirmation for writes. Only connections ticked \"Enabled for MCP\" are visible to Claude; all others are hidden and refused."
+                Text = "Every connection is treated as production, so each write needs your approval. Unticking \"Prod\" asks you to confirm by typing the connection name. " +
+                       "Only connections ticked \"Enabled for MCP\" are visible to Claude; all others are hidden and refused."
             };
             panel.Controls.Add(_connGrid);
             panel.Controls.Add(foot);
@@ -550,8 +550,29 @@ namespace XrmMcpBridge.Plugin
                     return;
                 }
 
-                var prevOverride = cs.ProdOverride;
-                if (column == 5) cs.ProdOverride = prod;
+                var prevAckUtc = cs.NotProdAcknowledgedUtc;
+                var prevAckBy = cs.NotProdAcknowledgedBy;
+                if (column == 5)
+                {
+                    if (prod)
+                    {
+                        // Turning protection back on never needs confirmation.
+                        cs.NotProdAcknowledgedUtc = null;
+                        cs.NotProdAcknowledgedBy = null;
+                    }
+                    else
+                    {
+                        if (!NotProdAcknowledgeDialog.Ask(this, conn.Name, conn.OrgUrl))
+                        {
+                            row.Cells[5].Value = true;
+                            _connHint.Text = "'" + conn.Name + "' is still treated as production.";
+                            return;
+                        }
+                        cs.NotProdAcknowledgedUtc = DateTime.UtcNow;
+                        cs.NotProdAcknowledgedBy = Environment.UserDomainName + "\\" + Environment.UserName;
+                        _connHint.Text = "'" + conn.Name + "' marked as NOT production by " + cs.NotProdAcknowledgedBy + ".";
+                    }
+                }
 
                 var mode = requested;
                 if (prod && mode == WriteMode.Write)
@@ -570,7 +591,8 @@ namespace XrmMcpBridge.Plugin
                         mode = cs.Mode;
                         if (column == 5)
                         {
-                            cs.ProdOverride = prevOverride;
+                            cs.NotProdAcknowledgedUtc = prevAckUtc;
+                            cs.NotProdAcknowledgedBy = prevAckBy;
                             row.Cells[5].Value = !prod;
                         }
                     }

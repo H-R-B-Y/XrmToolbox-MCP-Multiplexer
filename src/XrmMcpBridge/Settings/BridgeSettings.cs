@@ -17,7 +17,18 @@ namespace XrmMcpBridge.Settings
         /// <summary>Only connections a human ticked in the plugin are visible to MCP clients. Default: off.</summary>
         public bool Enabled { get; set; }
         public WriteMode Mode { get; set; }
-        public bool? ProdOverride { get; set; }
+        /// <summary>
+        /// Every connection is treated as PRODUCTION (each write needs approval in a dialog) until a human, in the plugin UI,
+        /// explicitly acknowledges that it is not production and accepts that Claude may then write without asking.
+        /// Null = production. There is deliberately no MCP tool that can set this.
+        /// (Replaces the old name-guessing "ProdOverride" setting, which is ignored when an old settings file is loaded.)
+        /// </summary>
+        public DateTime? NotProdAcknowledgedUtc { get; set; }
+        /// <summary>Windows account that gave the acknowledgement, for the record.</summary>
+        public string NotProdAcknowledgedBy { get; set; }
+
+        [JsonIgnore]
+        public bool IsProd { get { return NotProdAcknowledgedUtc == null; } }
     }
 
     public interface ISecretProtector
@@ -172,10 +183,29 @@ namespace XrmMcpBridge.Settings
                 var tmp = _path + ".tmp";
                 string json;
                 lock (s.SyncRoot) json = JsonConvert.SerializeObject(s, Formatting.Indented);
-                File.WriteAllText(tmp, json);
+                WithRetry(() => File.WriteAllText(tmp, json));
                 // Replace is atomic on NTFS: a crash can never leave us with no settings file (and therefore a silently new token/modes).
-                if (File.Exists(_path)) File.Replace(tmp, _path, null);
-                else File.Move(tmp, _path);
+                WithRetry(() =>
+                {
+                    if (File.Exists(_path)) File.Replace(tmp, _path, null);
+                    else File.Move(tmp, _path);
+                });
+            }
+        }
+
+        /// <summary>
+        /// Antivirus, the search indexer or a backup/sync client often hold a just-written file open for a few milliseconds,
+        /// which makes File.Replace fail with "Unable to remove the file to be replaced". Retry briefly before giving up.
+        /// </summary>
+        private static void WithRetry(Action io)
+        {
+            const int attempts = 6;
+            for (var i = 1; ; i++)
+            {
+                try { io(); return; }
+                catch (IOException) when (i < attempts) { }
+                catch (UnauthorizedAccessException) when (i < attempts) { }
+                System.Threading.Thread.Sleep(25 * i * i); // 25, 100, 225, 400, 625 ms (~1.4 s total)
             }
         }
     }

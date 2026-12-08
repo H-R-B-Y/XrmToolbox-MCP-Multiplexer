@@ -105,7 +105,7 @@ namespace XrmMcpBridge.Tests
         public void Prod_write_mode_upgrades_to_confirm_and_unknown_connection_is_readonly()
         {
             var st = new BridgeSettings();
-            var cs = st.GetOrCreate("p"); cs.Mode = WriteMode.Write; cs.ProdOverride = true;
+            var cs = st.GetOrCreate("p"); cs.Mode = WriteMode.Write; // no acknowledgement = production
             var g = new WriteGuard(() => st, null);
             Assert.Equal(WriteMode.WriteWithConfirm, g.GetPolicy(new ConnectionInfo { Id = "p", Name = "x" }).Mode);
             Assert.Equal(WriteMode.ReadOnly, g.GetPolicy(new ConnectionInfo { Id = "zzz", Name = "x" }).Mode);
@@ -165,7 +165,7 @@ namespace XrmMcpBridge.Tests
         public void Undo_capacity_and_concurrency()
         {
             var u = new UndoStore();
-            System.Threading.Tasks.Parallel.For(0, 1000, i => u.Add(new UndoEntry { ConnectionId = "c" }));
+            System.Threading.Tasks.Parallel.For(0, UndoStore.Capacity + 500, i => u.Add(new UndoEntry { ConnectionId = "c" }));
             Assert.Equal(UndoStore.Capacity, u.Count);
         }
 

@@ -20,7 +20,7 @@ namespace XrmMcpBridge.Tools
                 return "Makes all following SDK and Web API calls on THIS connection run as another Dataverse user (so you can reproduce what that user sees). " +
                     "Identify the user by email, domain name/UPN or systemuserid. Lasts ttlMinutes (default from plugin settings, 30) or until end_impersonation; " +
                     "it only affects this MCP session and this connection, and the plugin shows a red banner while it is active. " +
-                    "Requires the signed-in user to hold the 'Act on Behalf of Another User' privilege (Delegate role). Writes while impersonating still follow the connection's write mode.";
+                    "Requires the signed-in user to hold the 'Act on Behalf of Another User' privilege (Delegate role). A HUMAN MUST APPROVE every start in a dialog (it shows the user's security roles); denied or unanswered = refused. Writes while impersonating still follow the connection's write mode.";
             }
         }
 
@@ -47,6 +47,18 @@ namespace XrmMcpBridge.Tools
 
             if (user.GetAttributeValue<bool>("isdisabled"))
                 throw new ToolException("User '" + user.GetAttributeValue<string>("fullname") + "' is disabled and cannot be impersonated.");
+
+            // A human approves every impersonation (whatever the write mode): it widens what Claude can read and do.
+            var label = user.GetAttributeValue<string>("fullname") + " <" +
+                (user.GetAttributeValue<string>("internalemailaddress") ?? user.GetAttributeValue<string>("domainname")) + ">";
+            call.Svc.Guard.AuthorizeImpersonation(call.Connection, label, new JObject
+            {
+                ["user"] = label,
+                ["systemuserid"] = user.Id.ToString(),
+                ["securityRoles"] = RoleNames(call, user.Id),
+                ["minutes"] = ttl,
+                ["connectionWriteMode"] = call.Svc.Guard.GetPolicy(call.Connection).Mode.ToString()
+            }, call.Lease);
 
             var state = new ImpersonationState
             {
@@ -84,6 +96,21 @@ namespace XrmMcpBridge.Tools
                 ["expiresUtc"] = state.ExpiresUtc.ToString("o"),
                 ["note"] = "All further calls on this connection in this session run as this user until end_impersonation or expiry."
             });
+        }
+
+        /// <summary>The user's directly assigned security roles, so the approver sees e.g. "System Administrator". Best effort.</summary>
+        private static JToken RoleNames(ToolCall call, Guid userId)
+        {
+            try
+            {
+                var q = new QueryExpression("role") { ColumnSet = new ColumnSet("name"), Distinct = true };
+                var link = q.AddLink("systemuserroles", "roleid", "roleid");
+                link.LinkCriteria.AddCondition("systemuserid", ConditionOperator.Equal, userId);
+                var names = call.Lease.BaseClient.RetrieveMultiple(q).Entities
+                    .Select(e => e.GetAttributeValue<string>("name")).Where(n => !string.IsNullOrEmpty(n)).OrderBy(n => n).ToArray();
+                return names.Length == 0 ? (JToken)"(no directly assigned roles; may inherit roles from teams)" : new JArray(names.Cast<object>().ToArray());
+            }
+            catch (Exception ex) { return "(could not read roles: " + ex.Message + ")"; }
         }
     }
 

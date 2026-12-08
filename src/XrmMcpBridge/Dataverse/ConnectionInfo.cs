@@ -17,27 +17,6 @@ namespace XrmMcpBridge.Dataverse
         public string FileName { get; set; }
     }
 
-    public static class ProdHeuristic
-    {
-        private static readonly Regex NonProd = new Regex(@"(non|pre|not)[\s_\-]*prod", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        private static readonly Regex Prod = new Regex(@"(?<![a-z])(prod|production|prd|live)(?![a-z])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-        /// <summary>
-        /// XrmToolBox does not store the Power Platform environment type on a saved connection, so this guesses
-        /// from the names/labels. Users can override per connection in the plugin UI.
-        /// </summary>
-        public static bool Guess(params string[] texts)
-        {
-            foreach (var t in texts)
-            {
-                if (string.IsNullOrWhiteSpace(t)) continue;
-                var cleaned = NonProd.Replace(t, " ");
-                if (Prod.IsMatch(cleaned)) return true;
-            }
-            return false;
-        }
-    }
-
     public sealed class NameMatch
     {
         public ConnectionInfo Match { get; set; }

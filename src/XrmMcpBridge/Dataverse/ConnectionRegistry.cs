@@ -60,23 +60,35 @@ namespace XrmMcpBridge.Dataverse
                 throw new ToolException("Connection '" + info.Name + "' is not enabled for MCP. A human must enable it in the plugin's Connections tab.");
             var gate = GateFor(info.Id);
             Monitor.Enter(gate);
+            ImpersonationState acquired = null;
             try
             {
                 var detail = FindDetail(info.Id);
                 var baseClient = GetBaseClient(detail, info);
                 var imp = session == null ? null : _impersonation.GetActive(session.Id, info.Id);
                 CrmServiceClient client = baseClient;
-                if (imp != null) client = _impersonation.GetOrCreateClone(imp, baseClient, detail);
+                if (imp != null)
+                {
+                    if (!_impersonation.Acquire(imp))
+                        throw new ToolException("Impersonation on '" + info.Name + "' ended just now. Call start_impersonation again, or retry to run as the signed-in user.");
+                    acquired = imp;
+                    client = _impersonation.GetOrCreateClone(imp, baseClient, detail);
+                }
                 return new ClientLease(this, gate, info, baseClient, client, imp, OrgBaseUrl(baseClient, detail));
             }
             catch
             {
+                if (acquired != null) _impersonation.Release(acquired);
                 Monitor.Exit(gate);
                 throw;
             }
         }
 
-        internal void Release(object gate) { Monitor.Exit(gate); }
+        internal void Release(object gate, ImpersonationState imp)
+        {
+            try { if (imp != null) _impersonation.Release(imp); }
+            finally { Monitor.Exit(gate); }
+        }
 
         internal ConnectionDetail FindDetail(string id)
         {
@@ -131,7 +143,33 @@ namespace XrmMcpBridge.Dataverse
 
         // ---- enumeration ------------------------------------------------------------------------------------
 
+        private static readonly object LastGoodLock = new object();
+        private static Dictionary<string, ConnectionDetail> _lastGood;
+
+        /// <summary>
+        /// XrmToolBox may edit its connection lists on the UI thread while a tool call reads them here, which throws
+        /// "collection was modified". Retry a few times, then fall back to the last complete read rather than failing the call.
+        /// </summary>
         private static Dictionary<string, ConnectionDetail> Details()
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    var d = ReadDetails();
+                    lock (LastGoodLock) _lastGood = d;
+                    return d;
+                }
+                catch (InvalidOperationException)
+                {
+                    if (attempt < 4) { Thread.Sleep(25 * attempt); continue; }
+                    lock (LastGoodLock) if (_lastGood != null) return new Dictionary<string, ConnectionDetail>(_lastGood, StringComparer.OrdinalIgnoreCase);
+                    throw new ToolException("XrmToolBox was updating its connection list; please retry.");
+                }
+            }
+        }
+
+        private static Dictionary<string, ConnectionDetail> ReadDetails()
         {
             var result = new Dictionary<string, ConnectionDetail>(StringComparer.OrdinalIgnoreCase);
             var mgr = ConnectionManager.Instance;
@@ -146,12 +184,15 @@ namespace XrmMcpBridge.Dataverse
                         if (f.Connections == null) f.Reload();
                         AddAll(result, f.Connections == null ? null : f.Connections.Connections);
                     }
+                    catch (InvalidOperationException) { throw; } // concurrent modification: retry the whole read
                     catch { /* one unreadable connection file must not hide the others */ }
                 }
             }
 
             // Active file (may not be represented in the files list on older layouts).
-            try { AddAll(result, mgr.ConnectionsList == null ? null : mgr.ConnectionsList.Connections); } catch { }
+            try { AddAll(result, mgr.ConnectionsList == null ? null : mgr.ConnectionsList.Connections); }
+            catch (InvalidOperationException) { throw; }
+            catch { }
             return result;
         }
 
@@ -193,7 +234,7 @@ namespace XrmMcpBridge.Dataverse
         }
     }
 
-    public sealed class ClientLease : IDisposable
+    public sealed class ClientLease : IDisposable, Guardrails.IApprovalScope
     {
         private readonly ConnectionRegistry _owner;
         private readonly object _gate;
@@ -219,7 +260,34 @@ namespace XrmMcpBridge.Dataverse
         {
             if (_released) return;
             _released = true;
-            _owner.Release(_gate);
+            _owner.Release(_gate, Impersonation);
+        }
+
+        /// <summary>
+        /// Releases this connection's lock (every nesting level held by this thread, e.g. bulk_upsert -> execute_multiple) while a human
+        /// approval dialog is open, so other calls on the connection are not blocked for up to an hour; re-acquires it on Dispose.
+        /// </summary>
+        public IDisposable ReleaseWhileWaiting()
+        {
+            var depth = 0;
+            while (Monitor.IsEntered(_gate)) { Monitor.Exit(_gate); depth++; }
+            return new Reacquire(_gate, depth);
+        }
+
+        public void EnsureStillValid()
+        {
+            if (!_owner.IsEnabled(Connection.Id))
+                throw new ToolException("Connection '" + Connection.Name + "' was disabled for MCP while the approval was pending. Nothing was done.");
+            if (Impersonation != null && !_owner.Impersonation.IsActive(Impersonation))
+                throw new ToolException("Impersonation of " + Impersonation.Label + " on '" + Connection.Name +
+                    "' ended while the approval was pending, so the approved action was NOT run. Start impersonation again if it is still wanted.");
+        }
+
+        private sealed class Reacquire : IDisposable
+        {
+            private readonly object _gate; private int _depth;
+            public Reacquire(object gate, int depth) { _gate = gate; _depth = depth; }
+            public void Dispose() { while (_depth > 0) { Monitor.Enter(_gate); _depth--; } }
         }
     }
 }

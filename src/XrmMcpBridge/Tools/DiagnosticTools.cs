@@ -27,13 +27,16 @@ namespace XrmMcpBridge.Tools
             var m = Regex.Match(s, @"^(\d+)\s*(m|h|d|w)$", RegexOptions.IgnoreCase);
             if (m.Success)
             {
-                var n = int.Parse(m.Groups[1].Value);
+                int n;
+                // Overflowing or absurd values would throw raw .NET exceptions: cap at 10 years back.
+                if (!int.TryParse(m.Groups[1].Value, out n) || n > 5300000)
+                    throw new ToolException("Argument '" + argName + "' is too large; use at most about 10 years (e.g. '520w', '3650d').");
                 switch (char.ToLowerInvariant(m.Groups[2].Value[0]))
                 {
-                    case 'm': return DateTime.UtcNow.AddMinutes(-n);
-                    case 'h': return DateTime.UtcNow.AddHours(-n);
-                    case 'd': return DateTime.UtcNow.AddDays(-n);
-                    default: return DateTime.UtcNow.AddDays(-7 * n);
+                    case 'm': return DateTime.UtcNow.AddMinutes(-Math.Min(n, 5256000));
+                    case 'h': return DateTime.UtcNow.AddHours(-Math.Min(n, 87600));
+                    case 'd': return DateTime.UtcNow.AddDays(-Math.Min(n, 3650));
+                    default: return DateTime.UtcNow.AddDays(-7 * Math.Min(n, 522));
                 }
             }
             DateTime dt;
@@ -509,7 +512,10 @@ namespace XrmMcpBridge.Tools
                 "_" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + (managed ? "_managed" : "") + ".zip";
             var full = Path.GetFullPath(Path.Combine(folder, file));
             var prefix = folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || Path.GetDirectoryName(full) != folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            // Compare directories in one normal form: a drive-root folder ("D:\\") has a trailing separator that a plain TrimEnd would mangle into "D:".
+            var dirOfFile = Path.GetDirectoryName(full);
+            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || dirOfFile == null ||
+                !string.Equals(EnsureSep(dirOfFile), EnsureSep(folder), StringComparison.OrdinalIgnoreCase))
                 throw new ToolException("Refusing to write outside the export folder.");
             // CreateNew: never overwrite (or write through a pre-planted link to) an existing file.
             using (var fs = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -522,6 +528,11 @@ namespace XrmMcpBridge.Tools
                 ["path"] = full, ["sizeBytes"] = bytes.Length, ["sha256"] = hash,
                 ["uniqueName"] = unique, ["version"] = version, ["managed"] = managed
             });
+        }
+
+        private static string EnsureSep(string dir)
+        {
+            return dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         }
     }
 
@@ -583,15 +594,17 @@ namespace XrmMcpBridge.Tools
 
             call.Svc.Guard.AuthorizeWrite(call.Connection, "update", (enabled ? "Enable" : "Disable") + " plugin step " + name,
                 new JObject { ["stepId"] = id.ToString(), ["name"] = name, ["statecode"] = wantState, ["statuscode"] = wantStatus },
-                call.Lease.ImpersonatedUserLabel);
+                call.Lease.ImpersonatedUserLabel, call.Lease);
 
             var token = call.Svc.Undo.Add(new UndoEntry
             {
                 ConnectionId = call.Connection.Id, ConnectionName = call.Connection.Name, Entity = "sdkmessageprocessingstep", RecordId = id.ToString(),
                 Kind = UndoKind.RestoreUpdate,
                 Snapshot = new JObject { ["statecode"] = state == null ? (enabled ? 1 : 0) : state.Value, ["statuscode"] = status == null ? (enabled ? 2 : 1) : status.Value },
-                Description = (enabled ? "Enabled" : "Disabled") + " plugin step " + name
-            });
+                Description = (enabled ? "Enabled" : "Disabled") + " plugin step " + name,
+                // Undo checks that nobody re-toggled the step since (statecode/statuscode read back as their integer values).
+                Written = new JObject { ["statecode"] = wantState, ["statuscode"] = wantStatus }
+            }.Actor(call));
             var upd = new Entity("sdkmessageprocessingstep") { Id = id };
             upd["statecode"] = new OptionSetValue(wantState);
             upd["statuscode"] = new OptionSetValue(wantStatus);

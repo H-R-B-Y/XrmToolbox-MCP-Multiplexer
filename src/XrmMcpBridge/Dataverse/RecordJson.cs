@@ -100,9 +100,9 @@ namespace XrmMcpBridge.Dataverse
                     {
                         case "entityreference": return new EntityReference((string)(o["entity"] ?? o["logicalName"]), ParseGuid(o["id"]));
                         case "guid": return ParseGuid(o["value"]);
-                        case "optionsetvalue": return new OptionSetValue((int)o["value"]);
-                        case "money": return new Money((decimal)o["value"]);
-                        case "datetime": return ParseUtc((string)o["value"]);
+                        case "optionsetvalue": return new OptionSetValue(Required<int>(o, "value", type));
+                        case "money": return new Money(Required<decimal>(o, "value", type));
+                        case "datetime": return ParseUtc(Required<string>(o, "value", type));
                         case "entity":
                             var e = new Entity((string)(o["entity"] ?? o["logicalName"]));
                             if (o["id"] != null) e.Id = ParseGuid(o["id"]);
@@ -125,6 +125,16 @@ namespace XrmMcpBridge.Dataverse
         {
             if (d.Kind == DateTimeKind.Unspecified) return DateTime.SpecifyKind(d, DateTimeKind.Utc);
             return d.ToUniversalTime();
+        }
+
+        /// <summary>Reads a field of a {"$type":...} wrapper, turning a missing or wrongly typed field into a readable ToolException.</summary>
+        private static T Required<T>(JObject o, string field, string type)
+        {
+            var t = o[field];
+            if (t == null || t.Type == JTokenType.Null)
+                throw new ToolException("{\"$type\":\"" + type + "\"} needs a \"" + field + "\" field.");
+            try { return t.ToObject<T>(); }
+            catch (Exception) { throw new ToolException("{\"$type\":\"" + type + "\"}: \"" + field + "\" has the wrong type (" + t.Type + ")."); }
         }
 
         public static DateTime ParseUtc(string s)

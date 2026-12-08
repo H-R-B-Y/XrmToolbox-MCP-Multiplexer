@@ -25,10 +25,19 @@ namespace XrmMcpBridge.Guardrails
 
     public static class Redactor
     {
-        private static readonly string[] SensitiveKeys =
+        // Keys are compared after lower-casing and dropping '_', '-', '.' and spaces, so "Client_Secret", "client-secret" and "clientSecret" are the same key.
+        // Whole-name matches only: a plain substring test used to mask harmless keys such as "undoToken", "assignedto" or "designation".
+        private static readonly HashSet<string> SensitiveExact = new HashSet<string>(StringComparer.Ordinal)
         {
-            "token", "password", "secret", "authorization", "accesstoken", "clientsecret",
-            "connectionstring", "apikey", "api_key", "bearer", "pwd", "credential", "cookie", "sig", "passphrase", "privatekey"
+            "token", "bearer", "pwd", "sig", "signature", "cookie", "setcookie", "authorization", "proxyauthorization",
+            "credential", "credentials", "xapikey", "sastoken", "sharedaccesssignature"
+        };
+
+        // Compound names ending in these are secrets too: "new_password", "clientSecret", "refresh_token", "sharepointApiKey"...
+        private static readonly string[] SensitiveSuffixes =
+        {
+            "password", "passwd", "secret", "passphrase", "privatekey", "apikey", "connectionstring",
+            "accesstoken", "refreshtoken", "idtoken", "authtoken", "bearertoken", "securitytoken", "sessiontoken", "authorization"
         };
         private static readonly Regex JwtLike = new Regex(@"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", RegexOptions.Compiled);
         private static readonly Regex KeyValueSecret = new Regex(
@@ -79,10 +88,14 @@ namespace XrmMcpBridge.Guardrails
             return t;
         }
 
-        private static bool IsSensitive(string key)
+        public static bool IsSensitive(string key)
         {
-            var k = key.ToLowerInvariant();
-            return SensitiveKeys.Any(s => k.Contains(s));
+            if (string.IsNullOrEmpty(key)) return false;
+            var sb = new StringBuilder(key.Length);
+            foreach (var c in key)
+                if (c != '_' && c != '-' && c != '.' && !char.IsWhiteSpace(c)) sb.Append(char.ToLowerInvariant(c));
+            var k = sb.ToString();
+            return SensitiveExact.Contains(k) || SensitiveSuffixes.Any(s => k.EndsWith(s, StringComparison.Ordinal));
         }
     }
 

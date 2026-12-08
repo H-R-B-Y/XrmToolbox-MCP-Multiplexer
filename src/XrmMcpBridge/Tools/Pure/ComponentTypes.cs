@@ -55,6 +55,8 @@ namespace XrmMcpBridge.Tools.Pure
             if (key == "table") key = "entity";
             if (key == "column" || key == "field") key = "attribute";
             if (key == "pluginstep" || key == "step") key = "sdkmessageprocessingstep";
+            // Model-driven forms are System Form (60); type 24 "Form" is a legacy component that dependency calls rarely use.
+            if (key == "form" || key == "mainform" || key == "quickform" || key == "quickcreateform" || key == "card" || key == "cardform") key = "systemform";
             foreach (var kv in Map)
                 if (Norm(kv.Value) == key) { type = kv.Key; return true; }
             return false;

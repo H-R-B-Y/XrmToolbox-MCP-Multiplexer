@@ -39,7 +39,7 @@ namespace XrmMcpBridge.Tools
                 return Schema.Object(new JObject
                 {
                     ["connection"] = ConnectionProp(),
-                    ["filePath"] = Schema.Str("Absolute path of the solution .zip on the local machine."),
+                    ["filePath"] = Schema.Str("Exact full local path of the solution .zip, e.g. C:\\Exports\\MySolution_1_0_0_0.zip (as returned by export_solution). No relative parts, network paths or wildcards."),
                     ["overwriteUnmanagedCustomizations"] = Schema.Bool("Overwrite existing unmanaged customizations of the same components. Default false."),
                     ["publishWorkflows"] = Schema.Bool("Activate processes (workflows) after import. Default true."),
                     ["convertToManaged"] = Schema.Bool("Convert unmanaged solution components to managed on import. Default false."),
@@ -56,23 +56,29 @@ namespace XrmMcpBridge.Tools
             var convert = call.Args.Bool("convertToManaged", false);
             var dryRun = call.Args.Bool("dryRun", true);
 
-            if (path.StartsWith("\\\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
-                throw new ToolException("Network (UNC) paths are not allowed; copy the .zip to a local drive first.");
-            if (!Path.IsPathRooted(path)) throw new ToolException("filePath must be an absolute path.");
-            string full;
-            try { full = Path.GetFullPath(path); }
-            catch (Exception ex) { throw new ToolException("filePath is not a valid path: " + ex.Message); }
+            // The path is checked on its text alone first, so these errors say nothing about what is on disk.
+            if (!LocalFilePath.IsExactLocalPath(path))
+                throw new ToolException("filePath must be the exact, full local path of the .zip, e.g. C:\\Exports\\MySolution_1_0_0_0.zip " +
+                    "(drive letter, no relative parts such as '.' or '..', no network/UNC or device paths, no wildcards).");
+            var full = path;
             if (!string.Equals(Path.GetExtension(full), ".zip", StringComparison.OrdinalIgnoreCase))
                 throw new ToolException("filePath must point to a .zip solution file.");
-            if (Directory.Exists(full)) throw new ToolException("filePath is a directory; give the solution .zip file.");
-            if (!File.Exists(full)) throw new ToolException("File not found: " + full);
-            var size = new FileInfo(full).Length;
+            // One message for missing, directory, and no-access, so the tool cannot be used to probe which local paths exist.
+            const string unavailable = "No readable solution .zip at that exact path. Check the full path (as returned by export_solution) and try again.";
+            long size;
+            try
+            {
+                if (!File.Exists(full)) throw new ToolException(unavailable);
+                size = new FileInfo(full).Length;
+            }
+            catch (ToolException) { throw; }
+            catch (Exception) { throw new ToolException(unavailable); }
             if (size == 0) throw new ToolException("The file is empty.");
             if (size > MaxZipBytes) throw new ToolException("The zip is " + (size / 1024 / 1024) + " MB; the limit is 100 MB.");
 
             // A real run must be refused up front (before reading up to 100 MB) when the connection is read-only.
             if (!dryRun && call.Svc.Guard.WouldBlock(call.Connection))
-                call.Svc.Guard.AuthorizeWrite(call.Connection, "import_solution", "Import solution package " + Path.GetFileName(full), null, call.Lease.ImpersonatedUserLabel);
+                call.Svc.Guard.AuthorizeWrite(call.Connection, "import_solution", "Import solution package " + Path.GetFileName(full), null, call.Lease.ImpersonatedUserLabel, call.Lease);
 
             // Read the file ONCE for a real run and inspect exactly the bytes that will be sent (no check/use gap).
             byte[] bytes = null;
@@ -104,8 +110,8 @@ namespace XrmMcpBridge.Tools
             }
             catch (FormatException ex) { throw new ToolException("Not a valid solution package: " + ex.Message); }
             catch (InvalidDataException ex) { throw new ToolException("The file is not a readable zip archive: " + ex.Message); }
-            catch (IOException ex) { throw new ToolException("Cannot read the file: " + ex.Message); }
-            catch (UnauthorizedAccessException ex) { throw new ToolException("Cannot read the file: " + ex.Message); }
+            catch (IOException) { throw new ToolException(unavailable); }
+            catch (UnauthorizedAccessException) { throw new ToolException(unavailable); }
 
             var analysis = new JObject
             {
@@ -171,8 +177,9 @@ namespace XrmMcpBridge.Tools
             };
 
             call.Svc.Guard.AuthorizeWrite(call.Connection, "import_solution",
-                "Import solution " + info.UniqueName + " " + info.Version + (info.Managed ? " (managed)" : " (unmanaged)"), analysis, call.Lease.ImpersonatedUserLabel);
+                "Import solution " + info.UniqueName + " " + info.Version + (info.Managed ? " (managed)" : " (unmanaged)"), analysis, call.Lease.ImpersonatedUserLabel, call.Lease);
             var resp = (ImportSolutionAsyncResponse)call.Client.Execute(import);
+            SolutionSupport.ForgetSchema(call);
 
             return ToolResult.Ok(new JObject
             {
@@ -272,6 +279,7 @@ namespace XrmMcpBridge.Tools
                 DiagSupport.Put(res, job, "completedon", "completedOn");
                 var completed = job.Contains("completedon");
                 res["completed"] = completed;
+                if (completed) SolutionSupport.ForgetSchema(call); // the import may have added tables, columns or custom APIs
                 var data = job.GetAttributeValue<string>("data");
                 if (!string.IsNullOrEmpty(data))
                 {
@@ -370,16 +378,28 @@ namespace XrmMcpBridge.Tools
 
             if (names.Count == 0)
             {
-                call.Svc.Guard.AuthorizeWrite(call.Connection, "publish_customizations", "Publish ALL customizations", new JObject { ["scope"] = "all" }, call.Lease.ImpersonatedUserLabel);
+                call.Svc.Guard.AuthorizeWrite(call.Connection, "publish_customizations", "Publish ALL customizations", new JObject { ["scope"] = "all" }, call.Lease.ImpersonatedUserLabel, call.Lease);
                 call.Client.Execute(new PublishAllXmlRequest());
+                SolutionSupport.ForgetSchema(call);
                 return ToolResult.Ok(new JObject { ["published"] = true, ["scope"] = "all" });
             }
 
             var xml = TextScan.PublishEntitiesXml(names);
             call.Svc.Guard.AuthorizeWrite(call.Connection, "publish_customizations", "Publish customizations for: " + string.Join(", ", names),
-                new JObject { ["scope"] = "entities", ["entities"] = new JArray(names.Cast<object>().ToArray()) }, call.Lease.ImpersonatedUserLabel);
+                new JObject { ["scope"] = "entities", ["entities"] = new JArray(names.Cast<object>().ToArray()) }, call.Lease.ImpersonatedUserLabel, call.Lease);
             call.Client.Execute(new PublishXmlRequest { ParameterXml = xml });
+            SolutionSupport.ForgetSchema(call);
             return ToolResult.Ok(new JObject { ["published"] = true, ["scope"] = "entities", ["entities"] = new JArray(names.Cast<object>().ToArray()) });
+        }
+    }
+
+    internal static class SolutionSupport
+    {
+        /// <summary>Drops cached metadata and custom API names for the connection after schema-changing operations.</summary>
+        public static void ForgetSchema(ToolCall call)
+        {
+            call.Svc.Metadata.Invalidate(call.Connection.Id);
+            CustomApiCatalog.Invalidate(call.Connection.Id);
         }
     }
 }

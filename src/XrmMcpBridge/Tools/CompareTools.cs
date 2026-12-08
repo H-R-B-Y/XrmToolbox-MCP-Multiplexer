@@ -464,7 +464,10 @@ namespace XrmMcpBridge.Tools
             catch (Exception ex) { throw new ToolException("fetchXml is not valid XML: " + ex.Message); }
             var root = doc.Root;
             if (root == null || root.Name.LocalName != "fetch") throw new ToolException("fetchXml must have a <fetch> root element.");
-            if (root.Attribute("aggregate") != null) return doc.ToString(SaveOptions.DisableFormatting);
+            var agg = root.Attribute("aggregate");
+            if (agg != null && string.Equals(agg.Value, "true", StringComparison.OrdinalIgnoreCase))
+                throw new ToolException("compare_records compares individual records, so aggregate FetchXML is not supported (it could not be limited to maxRecords). " +
+                    "Run the aggregate with fetchxml_query on each connection instead.");
             int top;
             var ta = root.Attribute("top");
             if (ta != null && int.TryParse(ta.Value, out top) && top <= max) return doc.ToString(SaveOptions.DisableFormatting);

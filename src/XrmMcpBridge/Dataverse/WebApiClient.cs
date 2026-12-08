@@ -100,11 +100,13 @@ namespace XrmMcpBridge.Dataverse
                     {
                         if (BlockedHeaders.Contains(p.Name))
                             throw new ToolException("Header '" + p.Name + "' is managed by the bridge and cannot be set.");
+                        if (p.Value == null || (p.Value.Type != JTokenType.String && p.Value.Type != JTokenType.Integer))
+                            throw new ToolException("Header '" + p.Name + "' must have a string value, e.g. {\"Prefer\": \"return=representation\"}.");
                         if (string.Equals(p.Name, "Prefer", StringComparison.OrdinalIgnoreCase)) hasPrefer = true;
-                        if (!req.Headers.TryAddWithoutValidation(p.Name, (string)p.Value))
+                        if (!req.Headers.TryAddWithoutValidation(p.Name, p.Value.ToString()))
                         {
                             if (req.Content == null) req.Content = new StringContent("");
-                            req.Content.Headers.TryAddWithoutValidation(p.Name, (string)p.Value);
+                            req.Content.Headers.TryAddWithoutValidation(p.Name, p.Value.ToString());
                         }
                     }
                 }

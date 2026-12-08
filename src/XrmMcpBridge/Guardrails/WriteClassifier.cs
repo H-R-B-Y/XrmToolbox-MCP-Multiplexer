@@ -9,7 +9,6 @@ namespace XrmMcpBridge.Guardrails
         private static readonly HashSet<string> ReadMessages = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "WhoAmI",
-            "ExportSolution",
             "FetchXmlToQueryExpression",
             "QueryExpressionToFetchXml",
             "ConvertFetchXmlToQueryExpression",
@@ -26,9 +25,8 @@ namespace XrmMcpBridge.Guardrails
             "GetQuantityDecimal",
             "ValidateSavedQuery",
             "RetrieveVersion",
-            "DownloadReportDefinition",
-            "ExportTranslation",
-            "ExportCompressedSolution"
+            "DownloadReportDefinition"
+            // ExportSolution / ExportTranslation are refused outright by execute_request (see WriteSafety.IsFileExportMessage).
         };
 
         /// <summary>True only for messages on the known-read allowlist or in the Retrieve* family.</summary>

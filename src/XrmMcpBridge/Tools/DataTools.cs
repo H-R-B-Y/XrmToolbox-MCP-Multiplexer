@@ -237,6 +237,9 @@ namespace XrmMcpBridge.Tools
             var cols = new[] { pk }.Concat(matchNames).Concat(updateCols).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var existing = new Dictionary<string, List<Entity>>(StringComparer.Ordinal);
             var lookupTruncated = false;
+            // Cap on existing records held in memory across ALL chunks (a per-chunk cap alone allowed ~1M records in the XrmToolBox process).
+            const int MaxExistingTotal = 100000;
+            var existingTotal = 0;
             var uniqueRows = rows.Where(r => r.Class == null).ToList();
             for (var i = 0; i < uniqueRows.Count; i += MatchChunk)
             {
@@ -265,6 +268,9 @@ namespace XrmMcpBridge.Tools
                         List<Entity> list;
                         if (!existing.TryGetValue(key, out list)) existing[key] = list = new List<Entity>();
                         list.Add(e);
+                        if (++existingTotal > MaxExistingTotal)
+                            throw new ToolException("Existing-record lookup matched more than " + MaxExistingTotal + " records in total, so matching is not selective enough. " +
+                                "Nothing was executed; use more selective matchOn attributes or split the input.");
                     }
                     if (!res.MoreRecords) break;
                     if (page == 19) lookupTruncated = true;

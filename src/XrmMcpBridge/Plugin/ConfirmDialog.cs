@@ -75,7 +75,7 @@ namespace XrmMcpBridge.Plugin
             public ConfirmForm(ConfirmRequest r)
             {
                 _timeoutSeconds = Math.Max(5, r.TimeoutSeconds);
-                Text = r.IsProd ? "PRODUCTION write - confirm" : "Confirm write";
+                Text = (r.IsProd ? "PRODUCTION - " : "") + (r.Title ?? "Confirm write");
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 ControlBox = false;
                 MinimizeBox = false;
