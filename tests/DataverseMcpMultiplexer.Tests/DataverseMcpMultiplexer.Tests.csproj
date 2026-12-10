@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>10.0</LangVersion>
+    <IsPackable>false</IsPackable>
+    <Nullable>disable</Nullable>
+    <RootNamespace>DataverseMcpMultiplexer.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <!-- SDK-free core, compiled straight into the test assembly so the tests run on any OS with plain .NET. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\DataverseMcpMultiplexer\Mcp\**\*.cs" LinkBase="Core\Mcp" />
+    <Compile Include="..\..\src\DataverseMcpMultiplexer\Settings\**\*.cs" LinkBase="Core\Settings" />
+    <Compile Include="..\..\src\DataverseMcpMultiplexer\Guardrails\**\*.cs" LinkBase="Core\Guardrails" />
+    <Compile Include="..\..\src\DataverseMcpMultiplexer\Dataverse\ConnectionInfo.cs" LinkBase="Core\Dataverse" />
+    <Compile Include="..\..\src\DataverseMcpMultiplexer\Dataverse\Pure\**\*.cs" LinkBase="Core\Dataverse\Pure" />
+    <Compile Include="..\..\src\DataverseMcpMultiplexer\Tools\Pure\**\*.cs" LinkBase="Core\Tools\Pure" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+</Project>

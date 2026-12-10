@@ -2,7 +2,7 @@
 
 ## `run_script`: sandboxed JS with an Xrm.WebApi-style API
 
-**Idea.** A tool that takes a connection and a small JavaScript snippet and runs it in an embedded engine, so Claude can loop, join across queries and transform data in one call instead of round-tripping every step through the model (e.g. "for each of these 400 accounts, fix the country lookup").
+**Idea.** A tool that takes a connection and a small JavaScript snippet and runs it in an embedded engine, so the agent can loop, join across queries and transform data in one call instead of round-tripping every step through the model (e.g. "for each of these 400 accounts, fix the country lookup").
 
 **Why not the real Xrm API.** `Xrm.Page` / `formContext` / UI APIs need a browser DOM. Only the data side is worth mirroring.
 
@@ -15,7 +15,7 @@
 
 **Open questions**
 - Dry-run fidelity when a script reads back data it just wrote (the plan pass cannot see its own writes).
-- Whether to allow scripts to call other bridge tools.
+- Whether to allow scripts to call other multiplexer tools.
 - Per-script write cap (suggest 1,000, matching `execute_multiple`).
 
 **Other parked items**

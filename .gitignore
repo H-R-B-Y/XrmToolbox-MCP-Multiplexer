@@ -34,3 +34,10 @@ coverage*.xml
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# brainstorming mockups
+.superpowers/
+
+# local tool scratch
+.claude/
+.playwright-mcp/
