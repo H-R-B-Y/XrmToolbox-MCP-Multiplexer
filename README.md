@@ -43,16 +43,16 @@ Per-connection MCP allowlist (off by default), loopback bind, Host/Origin checks
 
 ## Windows test checklist (nothing below has been run against a real XrmToolBox yet)
 
-- [ ] Plugin appears in the tool list and opens without a connection.
-- [ ] Start works without admin on `127.0.0.1:7890` (else use the urlacl command above).
-- [ ] `list_connections` is empty until you tick **Enabled for MCP**; then it shows only ticked connections (including ones from other connection files); unticking hides it immediately and a direct call by name is refused.
-- [ ] `whoami` / `fetchxml_query` work on a password/OAuth connection that is NOT the tab's current connection; interactive/MFA connection prompts sign-in.
+- [x] Plugin appears in the tool list and opens without a connection.
+- [x] Start works without admin on `127.0.0.1:7890` (else use the urlacl command above).
+- [x] `list_connections` is empty until you tick **Enabled for MCP**; then it shows only ticked connections (including ones from other connection files); unticking hides it immediately and a direct call by name is refused.
+- [x] `whoami` / `fetchxml_query` work on a password/OAuth connection that is NOT the tab's current connection; interactive/MFA connection prompts sign-in.
 - [ ] Two tenants in one session.
-- [ ] Write on a ReadOnly connection is refused; flip to Write, `create` + `undo_last`; any connection shows the confirm dialog (Allow, Deny, timeout); unticking Prod requires typing the exact name + ticking the acknowledgement, and Cancel keeps it prod.
+- [x] Write on a ReadOnly connection is refused; flip to Write, `create` + `undo_last`; any connection shows the confirm dialog (Allow, Deny, timeout); unticking Prod requires typing the exact name + ticking the acknowledgement, and Cancel keeps it prod.
 - [ ] Undo safety: edit a record in the browser after the agent updates it, then `undo_last` is refused and lists the changed fields; `force=true` still shows the approval dialog. Undo while impersonating someone other than who made the change is refused.
 - [ ] `start_impersonation` shows a "Confirm impersonation" dialog listing the user's security roles; Deny/timeout refuses.
 - [ ] While a write-approval dialog is open, a read on the same connection (e.g. `whoami`) still answers; ending impersonation or disabling the connection before clicking Allow means nothing is written.
 - [ ] `webapi_call` GET to a custom API function asks for approval; `odata_query` against it is refused.
 - [ ] `start_impersonation` (needs Delegate role): banner appears, `whoami` shows both identities, end/TTL clears it.
-- [ ] A stdio-only client (e.g. Claude Desktop) via `mcp-remote`.
-- [ ] Stop / closing the tab kills the listener; wrong token gives 401.
+- [x] A stdio-only client (e.g. Claude Desktop) via `mcp-remote`.
+- [x] Stop / closing the tab kills the listener; wrong token gives 401.
